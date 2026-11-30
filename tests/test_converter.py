@@ -48,6 +48,41 @@ class ConverterTests(unittest.TestCase):
                                              "path": "/demo", "max_early_data": 2048,
                                              "early_data_header_name": "Sec-WebSocket-Protocol"})
 
+    def test_optional_fingerprint_override(self):
+        links = [("node", REALITY), ("ws", WS)]
+        self.assertEqual(converter.override_fingerprint(links, None), links)
+        overridden = converter.override_fingerprint(links, "firefox")
+        self.assertIn("fp=firefox", overridden[0][1])
+        self.assertIn("fp=firefox", overridden[1][1])
+        config, _ = converter.build_config(TEMPLATE, overridden)
+        for node in config["outbounds"]:
+            if node["type"] == "vless":
+                self.assertEqual(node["tls"]["utls"]["fingerprint"], "firefox")
+        plain = WS.replace("security=tls", "security=none")
+        self.assertEqual(converter.override_fingerprint([("plain", plain)], "firefox"),
+                         [("plain", plain)])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "subscription.txt"
+            source.write_text("https://example.org/sub/fake", encoding="utf-8")
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                with redirect_stderr(io.StringIO()), patch.object(
+                    converter, "fetch_subscription", return_value=PAYLOAD
+                ):
+                    self.assertEqual(converter.main(["-s", str(source), "-w", "-F", "firefox"]), 0)
+                saved = (root / "vless-links" / source.name).read_text(encoding="utf-8")
+                self.assertNotIn("fp=chrome", saved)
+                self.assertEqual(saved.count("fp=firefox"), 2)
+                result = self.run_cli("-i", root / "vless-links", "-F", "safari", cwd=root)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = json.loads((root / "json" / "subscription.json").read_text(encoding="utf-8"))
+                self.assertTrue(all(node["tls"]["utls"]["fingerprint"] == "safari"
+                                    for node in output["outbounds"] if node["type"] == "vless"))
+            finally:
+                os.chdir(previous)
+
     def test_ipv6_and_grpc(self):
         uri = ("vless://11111111-1111-4111-8111-111111111111@[2001:db8::1]:443"
                "?type=grpc&serviceName=a%2Fb&mode=gun&security=tls&alpn=h2#IPv6")

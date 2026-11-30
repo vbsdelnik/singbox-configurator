@@ -91,7 +91,22 @@
 | `-w` | `--write-json` | С `-s` сохраняет VLESS-списки и JSON за одну операцию. |
 | `-c BIN` | `--check BIN` | Проверяет конфигурацию указанным sing-box без сохранения результата. |
 | `-a` | `--allow-http` | Разрешает прямой HTTP-запрос к подписке. |
+| `-F NAME` | `--fingerprint NAME` | Переопределяет fingerprint в JSON и выходных VLESS-ссылках для TLS и REALITY. |
 | `-h` | `--help` | Показывает справку. |
+
+## Переопределение fingerprint
+
+Ключ `-F NAME` (`--fingerprint NAME`) задаёт uTLS fingerprint для TLS и REALITY в выходных JSON и сохраняемых VLESS-ссылках. Например:
+
+```sh
+./converter.py -s subscriptions/ -w -F firefox
+./converter.py -i vless-links/ -F firefox
+./converter.py -i vless-links/ -F firefox -c ./tests/sing-box
+```
+
+Без `-F` используется fingerprint из входной ссылки. Если параметр отсутствует, для REALITY используется `chrome`, а для обычного TLS uTLS не включается. Исходные локальные VLESS-файлы при конвертации в JSON сохраняются. При обновлении подписок `-F` записывается в результирующие VLESS-ссылки.
+
+Допустимые значения: `chrome`, `firefox`, `edge`, `safari`, `360`, `qq`, `ios`, `android`, `random`, `randomized`.
 
 ## Как работает конвертер
 

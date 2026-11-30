@@ -23,6 +23,8 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 LIMIT = 4 * 1024 * 1024
+FINGERPRINTS = ("chrome", "firefox", "edge", "safari", "360", "qq",
+                "ios", "android", "random", "randomized")
 TEMPLATE = Path(__file__).with_name("template.jsonc")
 TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/|[,\[\]{}]|[^"\s/,\[\]{}]+|\S')
 MARKER = re.compile(r"(?:/\*+|//)\s*(@ParserSTART|@ParserEND)\s*(?:\*/)?$")
@@ -195,8 +197,7 @@ def add_tls(node, params, security):
         tls["alpn"] = [part.strip() for part in params["alpn"].split(",") if part.strip()]
     if params.get("fp") or security == "reality":
         fingerprint = params.get("fp") or "chrome"
-        if fingerprint not in {"chrome", "firefox", "edge", "safari", "360", "qq",
-                               "ios", "android", "random", "randomized"}:
+        if fingerprint not in FINGERPRINTS:
             raise ConversionError("Unsupported uTLS fingerprint.")
         tls["utls"] = {"enabled": True, "fingerprint": fingerprint}
     if security == "reality":
@@ -380,6 +381,28 @@ def input_files(source, template_path):
     return files
 
 
+def override_fingerprint(links, fingerprint):
+    if fingerprint is None:
+        return links
+    result = []
+    for location, uri in links:
+        try:
+            url = urlsplit(uri)
+            params = parse_qsl(url.query, keep_blank_values=True, max_num_fields=100)
+        except ValueError:
+            raise ConversionError(f"{location}: Invalid VLESS URI.") from None
+        if dict(params).get("security") in ("tls", "reality"):
+            base, separator, fragment = uri.partition("#")
+            address, _, query = base.partition("?")
+            parameters = [("fp=" + fingerprint) if unquote(part.split("=", 1)[0]) == "fp"
+                          else part for part in query.split("&") if part]
+            if not any(key == "fp" for key, _ in params):
+                parameters.append("fp=" + fingerprint)
+            uri = address + "?" + "&".join(parameters) + (separator + fragment if separator else "")
+        result.append((location, uri))
+    return result
+
+
 def vless_entries(data, source):
     entries = subscription_lines(data)
     links = [(f"Input {source}, entry {index}", link)
@@ -404,7 +427,7 @@ def write_links(links, destination):
         staged.unlink(missing_ok=True)
 
 
-def process_files(files, output_dir, template_path, template, checker, subscription, allow_http, audit):
+def process_files(files, output_dir, template_path, template, checker, subscription, allow_http, audit, fingerprint=None):
     destinations = [output_dir / (path.name if subscription else path.stem + ".json") for path in files]
     names = {unicodedata.normalize("NFC", path.name).casefold() for path in destinations}
     if len(names) != len(destinations):
@@ -422,6 +445,7 @@ def process_files(files, output_dir, template_path, template, checker, subscript
             links, skipped = vless_entries(data, index)
             if skipped and not subscription:
                 raise ConversionError("Expected a file containing VLESS URIs.")
+            links = override_fingerprint(links, fingerprint)
             config, _ = build_config(template, links)
             if subscription and not checker:
                 write_links(links, destination)
@@ -500,7 +524,7 @@ def remove_empty_directory(path):
         pass
 
 
-def write_subscription_json(files, template_path, template, checker, allow_http, audit):
+def write_subscription_json(files, template_path, template, checker, allow_http, audit, fingerprint=None):
     links_dir = Path("vless-links").absolute()
     json_dir = Path("json").absolute()
     pairs = [(links_dir / path.name, json_dir / (path.stem + ".json")) for path in files]
@@ -522,6 +546,7 @@ def write_subscription_json(files, template_path, template, checker, allow_http,
             data = fetch_url_file(path, allow_http)
             audit(f"subscription {index}: downloaded")
             links, _ = vless_entries(data, index)
+            links = override_fingerprint(links, fingerprint)
             config, count = build_config(template, links)
             if checker:
                 save_or_check_config(config, json_path, checker)
@@ -597,6 +622,8 @@ def run(argv, audit):
                         help="Allow direct HTTP requests to subscription URLs.")
     parser.add_argument("-w", "--write-json", action="store_true",
                         help="With --subscription, save both VLESS links and JSON as one operation.")
+    parser.add_argument("-F", "--fingerprint", choices=FINGERPRINTS, metavar="NAME",
+                        help="Override the TLS/REALITY fingerprint in JSON and saved VLESS links.")
     args = parser.parse_args(argv)
     # Keep accepting raw URLs supplied through the older --subscription syntax.
     subscription_paths = []
@@ -638,12 +665,12 @@ def execute(args, subscription_paths, audit):
                               for file in input_files(Path(name), args.template)]
         if args.write_json:
             return write_subscription_json(subscription_files, args.template, template, checker,
-                                           args.allow_http, audit)
+                                           args.allow_http, audit, args.fingerprint)
         if args.output is None:
             files = subscription_files or input_files(Path(args.input[0]), args.template)
             output_dir = Path("vless-links" if subscription_files else "json").absolute()
             return process_files(files, output_dir, args.template, template, checker,
-                                 bool(subscription_files), args.allow_http, audit)
+                                 bool(subscription_files), args.allow_http, audit, args.fingerprint)
 
         destination = args.output.absolute()
         input_paths = [args.template, *subscription_files, *(Path(name) for name in args.input if name != "-")]
@@ -659,6 +686,7 @@ def execute(args, subscription_paths, audit):
             entries, ignored = vless_entries(data, source)
             links.extend(entries)
             skipped += ignored
+        links = override_fingerprint(links, args.fingerprint)
         config, count = build_config(template, links)
         save_or_check_config(config, destination, checker)
     except ConversionError as error:
